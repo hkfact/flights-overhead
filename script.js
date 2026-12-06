@@ -1,5 +1,9 @@
-// OpenSky is called straight from the browser, so the app can be hosted as static files (e.g. GitHub Pages)
-const OPENSKY_URL = "https://opensky-network.org/api/states/all";
+// adsb.lol is called straight from the browser, so the app can be hosted as static files (e.g. GitHub Pages)
+const ADSB_URL = "https://api.adsb.lol/v2/point";
+const KM_PER_NM = 1.852;
+const MAX_RADIUS_NM = 250; // the API's limit
+const FT_TO_M = 0.3048;
+const KT_TO_MS = 0.514444;
 const KM_PER_DEGREE = 111;
 
 // Radar geometry (matches the SVG viewBox in index.html)
@@ -114,20 +118,6 @@ function showPosition(position) {
 
 /* ---------- Flights ---------- */
 
-function getBounds(radius) {
-	const latDelta = radius / KM_PER_DEGREE;
-	// Longitude degrees shrink toward the poles
-	const cosLat = Math.max(Math.cos((userPos.latitude * Math.PI) / 180), 0.01);
-	const lonDelta = radius / (KM_PER_DEGREE * cosLat);
-
-	return {
-		lamin: Math.max(userPos.latitude - latDelta, -90),
-		lamax: Math.min(userPos.latitude + latDelta, 90),
-		lomin: Math.max(userPos.longitude - lonDelta, -180),
-		lomax: Math.min(userPos.longitude + lonDelta, 180),
-	};
-}
-
 function clearDots() {
 	currentFlights = [];
 	dotsEl.innerHTML = "";
@@ -137,8 +127,8 @@ function clearDots() {
 function getFlightData() {
 	const requestId = ++latestRequest;
 	const radius = radiusKm; // capture: the slider may move before the response arrives
-	const params = new URLSearchParams(getBounds(radius));
-	const url = `${OPENSKY_URL}?${params}`;
+	const radiusNm = Math.min(Math.ceil(radius / KM_PER_NM), MAX_RADIUS_NM);
+	const url = `${ADSB_URL}/${userPos.latitude.toFixed(4)}/${userPos.longitude.toFixed(4)}/${radiusNm}`;
 	console.log("requesting flight data from URL:\n", url);
 
 	setStatus(`Looking for flights within ${radius} km…`);
@@ -198,16 +188,19 @@ function displayFlightData(data, radius) {
 	hideTooltip();
 	drawRings(radius);
 
-	const flights = (data && data.states ? data.states : [])
+	const flights = (data && Array.isArray(data.ac) ? data.ac : [])
 		.map((f) => ({
-			callsign: (f[1] || "").trim() || "Unknown",
-			country: f[2] || "—",
-			lon: f[5],
-			lat: f[6],
-			altitude: f[7],
-			onGround: f[8],
-			speed: f[9],
-			heading: f[10],
+			callsign: (f.flight || "").trim() || f.r || "Unknown",
+			// adsb.lol has no country field, so show aircraft type and registration instead
+			country: [f.t, f.r].filter(Boolean).join(" · ") || "—",
+			lon: f.lon,
+			lat: f.lat,
+			onGround: f.alt_baro === "ground",
+			// convert feet -> metres and knots -> m/s so the hover card keeps its units
+			altitude:
+				typeof f.alt_baro === "number" ? f.alt_baro * FT_TO_M : null,
+			speed: typeof f.gs === "number" ? f.gs * KT_TO_MS : null,
+			heading: typeof f.track === "number" ? f.track : null,
 		}))
 		.map((f) => ({
 			...f,
